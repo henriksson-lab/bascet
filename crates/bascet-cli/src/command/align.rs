@@ -87,6 +87,14 @@ pub struct AlignCMD {
     bwamem2_batch_pairs: u64,
 
     #[arg(
+        long = "bwamem2-min-score",
+        help = "Minimum BWAMEM2 alignment score (stock -T); use <=26 for 26-base PETRI-seq reads",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(i32).range(0..),
+    )]
+    bwamem2_min_score: i32,
+
+    #[arg(
         long = "aligner",
         help = "The command to send the data to",
         value_parser = ["BWAMEM2", "STAR", "minimap2"],
@@ -213,6 +221,7 @@ impl AlignCMD {
                 budget.threads.get(),
                 Arc::clone(&rayon_pool),
                 self.bwamem2_batch_pairs,
+                self.bwamem2_min_score,
             );
         }
 

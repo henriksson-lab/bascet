@@ -13,3 +13,58 @@ Bascet is an advanced command-line tool aimed primarily to be used through the Z
 
 Most users will prefer to interface Bascet indirectly, using Zorn. For more information, follow this link: https://henriksson-lab.github.io/zorn/
 
+## PETRI-seq / Yanai bacterial RNA-seq
+
+The PETRI-seq chemistry supports the Yanai/Pountain Nature 2024 study,
+doi:10.1038/s41586-023-06974-w (GEO GSE217715, BioProject PRJNA900215).
+Download both raw mates, retaining R1's barcode sequence. Debarcode expects
+BGZF FASTQs; ENA files compressed with ordinary gzip must first be
+losslessly recompressed to separate files:
+
+    gzip -cd raw_1.fastq.gz | bgzip -@ 6 -c > library_1.fastq.gz
+    gzip -cd raw_2.fastq.gz | bgzip -@ 6 -c > library_2.fastq.gz
+
+Then run:
+
+    bascet debarcode -1 library_1.fastq.gz -2 library_2.fastq.gz \
+      -o library.tirp.gz --library unique_library_name -@ 6 -m "1 GiB" petriseq
+
+The chemistry aliases petri-seq and yanai are also accepted. By default,
+each barcode permits one uniquely correctable substitution; use
+petriseq --max-barcode-mismatches 0 for exact matching only.
+
+R1 layout (zero-based, half-open):
+
+| Region | Range |
+|---|---|
+| UMI | 0–7 |
+| Round 3 barcode | 7–14 |
+| Round 3 linker | 14–29 |
+| Round 2 barcode | 29–36 |
+| Round 2 linker | 36–50 |
+| Round 1 barcode | 50–57 |
+
+Cell IDs are BC1_BC2_BC3 well labels, with the library prefix added by
+debarcode. Use a different --library for each independent barcoding
+library; sequencing lanes of the same library should share the prefix.
+IDs sort lexicographically, including well names such as a10 and a2.
+
+The technical R1 is removed completely, including any cycles beyond the
+barcode cassette. The original R2 transcript sequence, orientation, and
+qualities are preserved in TIRP's R2/Q2 fields; R1/Q1 are empty. The original
+7-base UMI is retained, including N calls. No fragmentation, UMI deduplication,
+expression threshold, or cell calling is performed. All valid barcode
+combinations are retained, including low-count combinations.
+
+Barcode matching uses the embedded round-specific whitelist. Ambiguous
+matches are rejected. Linkers permit up to two substitutions each; shifted
+layouts and indels are not corrected. Short reads, missing R2, and mismatched
+sequence/quality lengths are rejected. Preparation checks the sampled mate
+layout and reports an error if no PETRI-seq barcode is found.
+
+The deposited SRR22254357 validation sample has 58-cycle R1 and 26-cycle R2.
+The GEO RAW.tar archive contains processed count tables, not raw FASTQ;
+obtain the paired raw reads from SRA/ENA for the BioProject above.
+
+
+For the 26-base transcript reads in GSE217715, use `bascet align --aligner BWAMEM2 --bwamem2-min-score 20` (plus the required input/output/reference arguments). The stock/default score threshold is 30 and rejects even perfect 26-base matches. Other alignment workflows keep their existing default.

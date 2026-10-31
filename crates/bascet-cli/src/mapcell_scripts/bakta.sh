@@ -95,8 +95,7 @@ echo "USE_THREADS  = ${USE_THREADS}"
 #Can assume to be running in the output directory
 # LC's note: will need to download bakta_db
 # prefix should be cell name or some ID
-bakta --threads ${USE_THREADS} \
-    --db ${DATABASE_DIR} \
+bakta --db ${DATABASE_DIR} \
     --min-contig-length 1 \
     --output ./bakta_out \
     --threads ${USE_THREADS} \

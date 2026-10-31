@@ -1,6 +1,7 @@
-use clap::Args;
+use clap::{Args, ValueEnum};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use std::sync::Arc;
@@ -22,6 +23,21 @@ use sprs::{CsMat, TriMat};
 use crate::fileformat::gff::*;
 
 type Cellid = Vec<u8>;
+
+/// UMI mode preserves the original directional deduplication behavior.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum FeatureCountMode {
+    Umi,
+    /// Count primary mapped alignment records without UMI deduplication.
+    Reads,
+}
+
+impl FeatureCountMode {
+    fn includes(self, flags: noodles::sam::alignment::record::Flags) -> bool {
+        !flags.is_unmapped()
+            && (self == Self::Umi || (!flags.is_secondary() && !flags.is_supplementary()))
+    }
+}
 
 #[derive(Args)]
 pub struct CountFeatureCMD {
@@ -52,6 +68,15 @@ pub struct CountFeatureCMD {
     //Not used, but kept here for consistency with other commands
     pub attr_name: String,
 
+    /// Counting unit; reads counts each primary mapped alignment, on either strand.
+    /// An alignment overlapping multiple features contributes to every feature.
+    #[arg(long = "count-mode", value_enum, default_value = "umi")]
+    pub count_mode: FeatureCountMode,
+
+    /// Optional one-cell-ID-per-line file, retaining zero-count cells in the matrix.
+    #[arg(long = "cells", value_parser)]
+    pub path_cells: Option<PathBuf>,
+
     // Temp file directory
     #[arg(short = 't', value_parser= clap::value_parser!(PathBuf), default_value = "temp")]
     //Not used, but kept here for consistency with other commands
@@ -80,6 +105,8 @@ impl CountFeatureCMD {
             self.path_out.clone(),
             gff_settings,
             num_threads_total,
+            self.count_mode,
+            self.path_cells.as_ref(),
         )?;
 
         info!("CountFeature has finished succesfully");
@@ -203,6 +230,8 @@ impl CountFeature {
         path_out: PathBuf,
         gff_settings: GFFparseSettings,
         num_threads: usize,
+        count_mode: FeatureCountMode,
+        path_cells: Option<&PathBuf>,
     ) -> anyhow::Result<()> {
         //Check that the input file is present to give a nicer error message before threads start
         if !path_in.exists() {
@@ -218,6 +247,31 @@ impl CountFeature {
         //Parse GFF-like file
         info!("Reading feature file");
         let gff = FeatureCollection::read_file(&path_gff, &gff_settings)?;
+        anyhow::ensure!(
+            !gff.list_feature.is_empty(),
+            "No requested features with the requested ID attribute were found"
+        );
+        info!(
+            ?count_mode,
+            "Feature counting is unstranded; overlapping features each receive the full count"
+        );
+        let mut cell_mapping = CellIntMapping::new();
+        if let Some(path) = path_cells {
+            for line in BufReader::new(std::fs::File::open(path)?).lines() {
+                let cell = line?.into_bytes();
+                anyhow::ensure!(
+                    !cell.is_empty() && !cell.iter().any(u8::is_ascii_whitespace),
+                    "Invalid cell ID in --cells file"
+                );
+                let index = cell_mapping.list_cell.len();
+                anyhow::ensure!(
+                    !cell_mapping.map_cell_int.contains_key(&cell),
+                    "Duplicate cell ID in --cells file"
+                );
+                cell_mapping.map_cell_int.insert(cell.clone(), index);
+                cell_mapping.list_cell.push(cell);
+            }
+        }
 
         //Common data for threads
         let current_state = CurrentCounterState {
@@ -225,7 +279,7 @@ impl CountFeature {
             processed_reads: 0,
             processed_features: 0,
             num_features: gff.list_feature.len(),
-            current_cellintmapping: Arc::new(CellIntMapping::new()),
+            current_cellintmapping: Arc::new(cell_mapping),
         };
         let current_state = Arc::new(Mutex::new(current_state));
 
@@ -257,9 +311,14 @@ impl CountFeature {
                     let mut cell_counter = CountPerCell::new(current_cellintmapping);
 
                     //Read BAM file and deduplicate
-                    let cnt =
-                        Self::process_bam_one_feature(&mut bam, &header, &meta, &mut cell_counter)
-                            .expect("Failed to count featuee in BAM");
+                    let cnt = Self::process_bam_one_feature(
+                        &mut bam,
+                        &header,
+                        &meta,
+                        &mut cell_counter,
+                        count_mode,
+                    )
+                    .expect("Failed to count featuee in BAM");
 
                     //Put count data into matrix. To do this, we need access to the common state
                     //of the process. The operations below should thus be as fast as possible
@@ -330,8 +389,10 @@ impl CountFeature {
         header: &noodles::sam::Header,
         meta: &GeneMeta,
         map_cell_count: &mut CountPerCell,
+        count_mode: FeatureCountMode,
     ) -> anyhow::Result<CounterResult> {
         let mut counters: HashMap<Cellid, CellCounter> = HashMap::new();
+        let mut read_counts: HashMap<Cellid, u32> = HashMap::new();
 
         let start = Position::try_from(meta.gene_start as usize + 1)?;
         let end = Position::try_from(meta.gene_end as usize)?;
@@ -345,7 +406,7 @@ impl CountFeature {
 
             //Only keep mapping reads
             let flags = record.flags();
-            if !flags.is_unmapped() {
+            if count_mode.includes(flags) {
                 //Figure out the cell barcode. In one format, this is before the first :
                 //TODO support read name as a TAG
                 let read_name: &[u8] = record.name().expect("missing read name").as_ref();
@@ -353,6 +414,11 @@ impl CountFeature {
                 let cell_id = splitter
                     .next()
                     .expect("Could not parse cellID from read name");
+                if count_mode == FeatureCountMode::Reads {
+                    *read_counts.entry(cell_id.into()).or_default() += 1;
+                    num_reads += 1;
+                    continue;
+                }
                 let umi = splitter.next().expect("Could not parse UMI from read name");
 
                 let _strand = match flags.is_reverse_complemented() {
@@ -378,6 +444,10 @@ impl CountFeature {
                 "Very common feature with {} reads: {}    {}:{}-{}",
                 num_reads, gene_id, chrom, meta.gene_start, meta.gene_end
             );
+        }
+
+        for (cellid, count) in read_counts {
+            map_cell_count.insert(&cellid, count);
         }
 
         //Convert UMI to cell counts
@@ -467,7 +537,7 @@ impl CountFeature {
             file.store_sparse_count_matrix(&compressed_mat, n_rows, n_cols)?;
         }
 
-        drop(file);
+        file.close()?;
         publish_atomic_output(path_tmp, path_out)?;
 
         anyhow::Ok(())
@@ -513,5 +583,29 @@ pub fn print_mem_usage() {
             "...........Current virtual memory usage: {}",
             usage.virtual_mem
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noodles::sam::alignment::record::Flags;
+
+    #[test]
+    fn reads_count_only_primary_mapped_alignments() {
+        let mode = FeatureCountMode::Reads;
+        assert!(mode.includes(Flags::empty()));
+        assert!(mode.includes(Flags::REVERSE_COMPLEMENTED));
+        assert!(mode.includes(Flags::SEGMENTED | Flags::LAST_SEGMENT));
+        assert!(!mode.includes(Flags::UNMAPPED));
+        assert!(!mode.includes(Flags::SECONDARY));
+        assert!(!mode.includes(Flags::SUPPLEMENTARY));
+    }
+
+    #[test]
+    fn default_umi_mode_keeps_legacy_flag_selection() {
+        assert!(FeatureCountMode::Umi.includes(Flags::SECONDARY));
+        assert!(FeatureCountMode::Umi.includes(Flags::SUPPLEMENTARY));
+        assert!(!FeatureCountMode::Umi.includes(Flags::UNMAPPED));
     }
 }

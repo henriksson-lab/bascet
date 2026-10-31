@@ -108,7 +108,7 @@ use smallvec::{SmallVec, ToSmallVec};
 
 use crate::barcode::atrandi_wgs_barcode_illumina::DebarcodeAtrandiWGSChemistryIllumina;
 use crate::barcode::atrandi_wgs_barcode_longread::DebarcodeAtrandiWGSChemistryLongread;
-use crate::barcode::{Chemistry, ParseBioChemistry3, TenxRNAChemistry};
+use crate::barcode::{Chemistry, ParseBioChemistry3, PetriseqChemistry, TenxRNAChemistry};
 use crate::command::shardify::ShardifyCMD;
 use crate::utils::{atomic_temp_path, publish_atomic_output, rename_or_copy_across_filesystems};
 use crate::{bbgz_compression_parser, bounded_parser};
@@ -270,6 +270,13 @@ pub enum GetRawChemistryCMD {
         )]
         subchemistry: String,
     },
+    /// PETRI-seq bacterial RNA-seq (including Yanai/Pountain GSE217715).
+    #[command(name = "petriseq", visible_aliases = ["petri-seq", "yanai"])]
+    Petriseq {
+        /// Maximum substitutions per 7-base barcode; ambiguous matches are discarded.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=1))]
+        max_barcode_mismatches: u8,
+    },
     /// 10x chemistry, uses combinatorial 16bp barcodes for debarcoding.
     Tenx {},
 }
@@ -281,6 +288,7 @@ pub enum GetRawChemistry {
     AtrandiWGSLR(DebarcodeAtrandiWGSChemistryLongread),
     ParseBio(ParseBioChemistry3),
     Tenx(TenxRNAChemistry),
+    Petriseq(PetriseqChemistry),
 }
 
 #[derive(Budget, Debug)]
@@ -1069,6 +1077,9 @@ impl GetRawCMD {
                     GetRawChemistry::ParseBio(ParseBioChemistry3::new(&subchemistry))
                 }
                 GetRawChemistryCMD::Tenx { .. } => GetRawChemistry::Tenx(TenxRNAChemistry::new()),
+                GetRawChemistryCMD::Petriseq {
+                    max_barcode_mismatches,
+                } => GetRawChemistry::Petriseq(PetriseqChemistry::new(*max_barcode_mismatches)),
             };
 
             //Check if we have single-end or paired-end data

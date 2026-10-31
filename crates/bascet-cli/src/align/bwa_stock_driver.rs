@@ -85,6 +85,14 @@ impl StockDriverState {
         })
     }
 
+    /// Configure stock BWA's -T reporting threshold. Leave all other scoring
+    /// and seeding parameters unchanged.
+    pub fn set_min_score(&mut self, min_score: i32) -> Result<()> {
+        anyhow::ensure!(min_score >= 0, "BWAMEM2 minimum score must be non-negative");
+        self.aligner.opt_mut().T = min_score;
+        Ok(())
+    }
+
     pub fn sam_header(&self) -> Result<String> {
         self.aligner
             .sam_header()

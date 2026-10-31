@@ -23,6 +23,7 @@ pub fn try_execute_bwa_mem2(
     total_threads: u64,
     worker_pool: Arc<rayon::ThreadPool>,
     max_batch_pairs: u64,
+    min_score: i32,
 ) -> Result<()> {
     info!("BWAMEM2 selected");
     let index_disk_size = validate_bwa_mem2_index(path_genome)?;
@@ -35,7 +36,8 @@ pub fn try_execute_bwa_mem2(
 
     info!(index_prefix = %path_genome.display(), "Loading BWAMEM2 index");
     let mut state = StockDriverState::new(path_genome, align_threads, Arc::clone(&worker_pool))?;
-    info!("BWAMEM2 index loaded");
+    state.set_min_score(min_score)?;
+    info!(min_score, "BWAMEM2 index loaded");
 
     run_stock_driver_tirp_to_bam(
         &mut state,

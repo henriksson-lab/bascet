@@ -65,8 +65,8 @@ impl FeatureCollection {
             */
 
             //let fieldid_id = "ID"; // fieldGeneId   for yersinia
-            let fieldid_id = "gene_id"; // fieldGeneId
-            let fieldid_name = "name"; // fieldGeneId
+            let fieldid_id = &params.attr_id;
+            let fieldid_name = &params.attr_name;
 
             let attr = record.attributes();
             let attr_id = attr.get(fieldid_id.as_bytes());
@@ -92,7 +92,8 @@ impl FeatureCollection {
 
                 let gene_meta = GeneMeta {
                     gene_chr: record.reference_sequence_name().to_vec(),
-                    gene_start: record.start().get() as i64,
+                    // Internal intervals are zero-based, half-open (also used by BED).
+                    gene_start: record.start().get() as i64 - 1,
                     gene_end: record.end().get() as i64,
                     gene_strand: record.strand(),
 
@@ -260,4 +261,27 @@ impl FeatureCollection {
     let reader = gtf::io::Reader::new(io::empty());
     let _ = reader.get_ref();
     */
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_gff_attributes_and_first_base_are_preserved() {
+        let input = b"##gff-version 3\nchr\tNCBI\tgene\t10\t20\t.\t+\t.\tID=gene-g1;locus_tag=g1;Name=GeneOne\n";
+        let mut reader = gff::io::Reader::new(&input[..]);
+        let settings = GFFparseSettings {
+            use_feature: "gene".into(),
+            attr_id: "locus_tag".into(),
+            attr_name: "Name".into(),
+        };
+        let features = FeatureCollection::read_gff_from_reader(&mut reader, &settings).unwrap();
+        assert_eq!(features.list_feature.len(), 1);
+        let gene = &features.list_feature[0];
+        assert_eq!(gene.gene_id, b"g1");
+        assert_eq!(gene.gene_name, b"GeneOne");
+        assert_eq!(gene.gene_start, 9);
+        assert_eq!(gene.gene_end, 20);
+    }
 }
