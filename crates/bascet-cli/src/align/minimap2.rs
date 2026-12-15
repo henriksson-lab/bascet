@@ -194,18 +194,17 @@ where
             Ok(Some(record)) => {
                 let record_id = *record.get_ref::<Id>();
                 let record_r1 = *record.get_ref::<R1>();
-                let record_q1 = *record.get_ref::<Q1>();
+                // Some chemistries remove the barcode read and keep only R2.
+                let (seq, qual) = if record_r1.is_empty() {
+                    (*record.get_ref::<R2>(), *record.get_ref::<Q2>())
+                } else {
+                    (record_r1, *record.get_ref::<Q1>())
+                };
                 let record_umi = *record.get_ref::<Umi>();
 
                 name_buf.clear();
                 write_bascet_read_name(&mut name_buf, record_id, record_umi, num_read);
-                batch.push(
-                    name_buf.as_bytes(),
-                    record_id,
-                    record_umi,
-                    record_r1,
-                    record_q1,
-                )?;
+                batch.push(name_buf.as_bytes(), record_id, record_umi, seq, qual)?;
 
                 num_read += 1;
                 if num_read % 1_000_000 == 0 {
