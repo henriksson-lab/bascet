@@ -36,3 +36,6 @@ benches/*
 heaptrack.*
 perf.data
 perf.data.old
+
+# scratch files from development
+.tmp

@@ -84,7 +84,7 @@ impl KrakenMatrixAccumulator {
     fn add_call(&mut self, cell_id: &Arc<[u8]>, external_taxid: Option<u32>) {
         let cell_counts = self.cell_counts.entry(Arc::clone(cell_id)).or_default();
         if let Some(taxid) = external_taxid {
-            *cell_counts.taxid_counter.entry(taxid + 1).or_insert(0) += 1;
+            *cell_counts.taxid_counter.entry(taxid).or_insert(0) += 1;
         } else {
             cell_counts.unclassified_counter += 1;
         }
@@ -891,8 +891,8 @@ impl KrakenMatrix {
                         .parse()
                         .expect(format! {"Failed to parse taxon id: -{}-", line}.as_str());
 
-                    //Count this taxon id. Note, we count to taxonomyID+1 as 0 is also in use (top level)
-                    let values = taxid_counter.entry(taxid + 1).or_insert(0);
+                    //Count this taxon id. Feature names are the taxid itself (set by compress_feature_column)
+                    let values = taxid_counter.entry(taxid).or_insert(0);
                     *values += 1;
                 } else if is_categorized == "U" {
                     //Unclassified read. Keep track of how many
@@ -930,8 +930,7 @@ impl KrakenMatrix {
 
 /*
 
- Note: column 1 = taxid 0
- rust sprs counts from 0
+ Note: features are named taxid_<NCBI taxid>; compress_feature_column assigns the column indices
 
 */
 

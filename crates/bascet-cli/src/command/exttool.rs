@@ -37,6 +37,11 @@ enum Exttool {
     #[command(name = "skesa")]
     Skesa(NativeArgs),
 
+    /// Run the wrapped MiniBWA CLI, including index construction.
+    #[cfg(feature = "minibwa-rs-align")]
+    #[command(name = "minibwa")]
+    Minibwa(NativeArgs),
+
     /// Run the wrapped minimap2 CLI.
     #[cfg(feature = "minimap2-rs-align")]
     #[command(name = "minimap2")]
@@ -71,6 +76,9 @@ impl ExttoolCMD {
 
             #[cfg(feature = "skesa")]
             Exttool::Skesa(args) => run_skesa(&args.args),
+
+            #[cfg(feature = "minibwa-rs-align")]
+            Exttool::Minibwa(args) => run_minibwa(&args.args),
 
             #[cfg(feature = "minimap2-rs-align")]
             Exttool::Minimap2(args) => run_minimap2(&args.args),
@@ -119,6 +127,16 @@ fn run_kraken2(args: &[String]) -> Result<ExitCode> {
 fn run_skesa(args: &[String]) -> Result<ExitCode> {
     let code = skesa_rs::cli::run_cli_from(native_argv("skesa-rs", args));
     Ok(exit_code_from_i32(code))
+}
+
+#[cfg(feature = "minibwa-rs-align")]
+fn run_minibwa(args: &[String]) -> Result<ExitCode> {
+    use std::io::Write;
+    let argv = native_argv("minibwa", args);
+    let mut stdout = std::io::BufWriter::with_capacity(1 << 20, std::io::stdout());
+    let status = minibwa_rs::cli::run_with_writers(&argv, &mut stdout, &mut std::io::stderr())?;
+    stdout.flush()?;
+    Ok(exit_code_from_i32(status))
 }
 
 #[cfg(feature = "minimap2-rs-align")]

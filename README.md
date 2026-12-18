@@ -68,3 +68,28 @@ obtain the paired raw reads from SRA/ENA for the BioProject above.
 
 
 For the 26-base transcript reads in GSE217715, use `bascet align --aligner BWAMEM2 --bwamem2-min-score 20` (plus the required input/output/reference arguments). The stock/default score threshold is 30 and rejects even perfect 26-base matches. Other alignment workflows keep their existing default.
+
+## MiniBWA alignment
+
+The optional `minibwa-rs-align` feature runs MiniBWA in process on paired or
+single-end TIRP reads. It writes the unsorted BAM and streams the same encoded
+records to the coordinate sorter and BAI indexer. Bascet adds `CB` and `UB`
+tags from the TIRP cell ID and UMI.
+
+The batch API is under development. Until the dependency pin includes it,
+build against the MiniBWA checkout that provides `try_mb_map_batches_write`.
+The release workflow omits this feature until that pin is updated. Set
+`minibwa_checkout` to an absolute path, then run from the Bascet checkout.
+
+```sh
+cargo --config "patch.\"https://github.com/henriksson-lab/minibwa-rs\".minibwa-rs.path=\"$minibwa_checkout\"" \
+  build --release -p bascet-cli --features minibwa-rs-align --bin bascet
+
+target/release/bascet exttool minibwa index reference.fa ref
+target/release/bascet align --aligner minibwa --in reads.tirp.gz --genome ref \
+  --unsorted reads.bam --sorted reads.sorted.bam --temp tmp -@ 8 -m 8GiB
+```
+
+Pass the index prefix without the `.l2b` or `.mbw` extension. The default
+preset is `adap`. Use `--minibwa-preset sr` or `--minibwa-preset lr` to select
+the fixed short-read or long-read preset.

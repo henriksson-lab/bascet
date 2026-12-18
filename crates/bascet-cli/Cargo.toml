@@ -22,6 +22,7 @@ default = ["bwa-mem2-rs-align", "skesa", "fastqc", "gecco", "star-rs-align"]
 bwa-mem2-rs-align = ["dep:bwa-mem2-rs"]
 fastqc = ["dep:fastqc-rs"]
 gecco = ["dep:gecco"]
+minibwa-rs-align = ["dep:minibwa-rs", "dep:noodles-bgzf"]
 minimap2-rs-align = ["dep:minimap2"]
 skesa = ["dep:skesa-rs", "skesa-rs/cli"]
 star-rs-align = ["dep:star-rs"]
@@ -72,9 +73,11 @@ memchr.workspace = true
 memory-stats.workspace = true
 min-max-heap.workspace = true
 miniz_oxide.workspace = true
+minibwa-rs = { git = "https://github.com/henriksson-lab/minibwa-rs", rev = "0f4b719b46c8c232ea25ea22f628e4632d037277", features = ["cli"], optional = true }
 minimap2 = { package = "minimap2-pure-rs", version = "0.6", git = "https://github.com/henriksson-lab/minimap2-pure-rs", rev = "f835847508ab9719e3d82d645293e0d967fcc36d", optional = true }
 niffler.workspace = true
 noodles.workspace = true
+noodles-bgzf = { version = "0.39", features = ["libdeflate"], optional = true }
 nthash-rs.workspace = true
 paste.workspace = true
 path-clean.workspace = true

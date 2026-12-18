@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
   PACKAGE: bascet-cli
   BIN: bascet
+  # The MiniBWA backend needs a local override until its dependency pin
+  # includes the batch API.
+  RELEASE_FEATURES: bwa-mem2-rs-align,fastqc,gecco,minimap2-rs-align,skesa,star-rs-align
 
 jobs:
   build:
@@ -67,7 +70,8 @@ jobs:
           CFLAGS_x86_64_unknown_linux_gnu: "-mno-avx512f -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX512VNNI -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX_VNNI -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_VPCLMULQDQ"
           CFLAGS_x86_64_apple_darwin: "-DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX512VNNI -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX_VNNI -DLIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_VPCLMULQDQ"
         run: |
-          cargo +nightly build --profile=release --target "${{ matrix.target }}" -p "$PACKAGE" --all-features
+          cargo +nightly build --profile=release --target "${{ matrix.target }}" \
+            -p "$PACKAGE" --no-default-features --features "$RELEASE_FEATURES"
 
       - name: Stage binary
         shell: bash

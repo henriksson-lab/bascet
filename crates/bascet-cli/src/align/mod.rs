@@ -11,6 +11,8 @@
 
 pub mod common;
 pub mod output;
+#[cfg(any(feature = "bwa-mem2-rs-align", feature = "minibwa-rs-align"))]
+mod tirp_input;
 #[cfg(any(feature = "star-rs-align", feature = "minimap2-rs-align"))]
 pub mod stream_helpers;
 
@@ -18,6 +20,8 @@ pub mod stream_helpers;
 pub mod bwa;
 #[cfg(feature = "bwa-mem2-rs-align")]
 pub mod bwa_stock_driver;
+#[cfg(feature = "minibwa-rs-align")]
+pub mod minibwa;
 #[cfg(feature = "minimap2-rs-align")]
 pub mod minimap2;
 #[cfg(feature = "star-rs-align")]

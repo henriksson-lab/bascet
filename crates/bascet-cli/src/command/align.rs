@@ -15,6 +15,7 @@ use clio::InputPath;
 use std::path::PathBuf;
 #[cfg(any(
     feature = "bwa-mem2-rs-align",
+    feature = "minibwa-rs-align",
     feature = "star-rs-align",
     feature = "minimap2-rs-align"
 ))]
@@ -97,7 +98,7 @@ pub struct AlignCMD {
     #[arg(
         long = "aligner",
         help = "The command to send the data to",
-        value_parser = ["BWAMEM2", "STAR", "minimap2"],
+        value_parser = ["BWAMEM2", "STAR", "minimap2", "minibwa"],
         hide_short_help = true
     )]
     aligner: String,
@@ -109,6 +110,14 @@ pub struct AlignCMD {
         hide_short_help = true
     )]
     minimap2_preset: String,
+
+    #[arg(
+        long = "minibwa-preset",
+        help = "MiniBWA mapping preset",
+        value_parser = ["adap", "sr", "lr"],
+        default_value = "adap",
+    )]
+    minibwa_preset: String,
 
     #[arg(
         long = "max-read-pairs",
@@ -191,6 +200,7 @@ impl AlignCMD {
         // common fixed-size worker pool.
         #[cfg(any(
             feature = "bwa-mem2-rs-align",
+            feature = "minibwa-rs-align",
             feature = "star-rs-align",
             feature = "minimap2-rs-align"
         ))]
@@ -246,6 +256,21 @@ impl AlignCMD {
             );
         }
 
+        #[cfg(feature = "minibwa-rs-align")]
+        if self.aligner == "minibwa" {
+            return crate::align::minibwa::try_execute_minibwa(
+                self.path_in.path().path(),
+                &self.path_genome,
+                &self.path_out_unsorted,
+                &self.path_out_sorted,
+                &self.path_temp,
+                &self.minibwa_preset,
+                budget.memory,
+                Arc::clone(&rayon_pool),
+                self.max_read_pairs,
+            );
+        }
+
         #[cfg(feature = "minimap2-rs-align")]
         if self.aligner.eq_ignore_ascii_case("minimap2") {
             return crate::align::minimap2::try_execute_minimap2(
@@ -267,7 +292,7 @@ impl AlignCMD {
         }
 
         anyhow::bail!(
-            "aligner {} is not available; use --aligner BWAMEM2 with the Rust BWA feature, --aligner STAR with the Rust STAR feature, or --aligner minimap2 with the Rust minimap2 feature",
+            "aligner {} is not available; use --aligner BWAMEM2 with the Rust BWA feature, --aligner STAR with the Rust STAR feature, --aligner minimap2 with the Rust minimap2 feature, or --aligner minibwa with minibwa-rs-align",
             self.aligner
         )
     }

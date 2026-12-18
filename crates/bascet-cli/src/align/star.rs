@@ -557,6 +557,7 @@ fn run_star_rs_with_tirp(
                 &path_temp,
                 sort_memory,
                 sort_threads,
+                6,
                 ReferenceOrder::Lexicographic,
             )
             .map_err(|err| format!("{err:?}"))

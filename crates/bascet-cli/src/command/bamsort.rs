@@ -259,6 +259,7 @@ pub fn sort_and_index_encoded_bam_chunk_receiver(
     path_temp: &Path,
     memory: ByteSize,
     num_threads: usize,
+    compression_level: u8,
     reference_order: ReferenceOrder,
 ) -> Result<()> {
     info!(
@@ -297,7 +298,7 @@ pub fn sort_and_index_encoded_bam_chunk_receiver(
     let opts = SortOptions {
         order: Order::Coordinate,
         reference_order,
-        level: 6,
+        level: compression_level,
         arg_list: None,
         no_pg: true,
         max_mem: max_mem_per_chunk,

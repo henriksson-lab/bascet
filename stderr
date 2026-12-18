@@ -1,0 +1,7 @@
+2026-05-18T18:24:53.335557Z  INFO main ThreadId(01) bascet: crates/bascet-cli/src/main.rs:135: *=========================================================================*
+2026-05-18T18:24:53.335643Z  INFO main ThreadId(01) bascet: crates/bascet-cli/src/main.rs:136: Running Bascet version="1.0.0-beta.3" command=NcbiGenomeDownload
+2026-05-18T18:24:53.335665Z  INFO main ThreadId(01) bascet: crates/bascet-cli/src/main.rs:137: ---------------------------------------------------------------------------
+2026-05-18T18:24:53.336091Z  INFO main ThreadId(01) bascet_cli::command::ncbi_genome_download: crates/bascet-cli/src/command/ncbi_genome_download.rs:133: Downloading NCBI genomes genomes=1 threads=2 queue_size=1 output=.tmp/ncbi-smoke/out-format.zip output_format=Zip
+2026-05-18T18:24:53.336727Z  INFO ncbi-genome-worker-0 ThreadId(03) bascet_cli::command::ncbi_genome_download: crates/bascet-cli/src/command/ncbi_genome_download.rs:373: Starting genome download cell=GCF_000005845.2 worker=0 url=file:///data/henriksson/github/bascet/.tmp/ncbi-smoke/source.fa.gz attempt=1
+2026-05-18T18:24:53.340213Z  INFO                 main ThreadId(01) bascet_cli::command::ncbi_genome_download: crates/bascet-cli/src/command/ncbi_genome_download.rs:210: Finished NCBI genome download genomes=1
+2026-05-18T18:24:53.340262Z  INFO                 main ThreadId(01) bascet: crates/bascet-cli/src/main.rs:195: Success! elapsed=11.847841ms
