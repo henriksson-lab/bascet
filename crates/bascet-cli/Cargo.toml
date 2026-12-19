@@ -65,7 +65,7 @@ hdf5.workspace = true
 hyperloglockless.workspace = true
 index_list.workspace = true
 itertools.workspace = true
-kraken2-pure-rs = "0.2.0"
+kraken2-pure-rs = { git = "https://github.com/henriksson-lab/kraken2-pure-rs", rev = "d14467dd2e35b7ab555984974d8b071245f6d110" } # 0.2.1; switch back to crates.io once published
 lazy_static.workspace = true
 libc = "0.2"
 libdeflater.workspace = true
