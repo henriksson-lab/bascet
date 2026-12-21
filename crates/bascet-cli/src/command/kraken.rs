@@ -315,6 +315,9 @@ impl KrakenCMD {
             paired_end_processing: true,
             single_file_pairs: true,
             use_translated_search: !db.idx_opts.dna_db,
+            // Default of the `kraken2` command (--minimum-hit-groups 2); the
+            // library default (0) is that of the bare C++ `classify` binary.
+            minimum_hit_groups: 2,
             ..ClassifyOptions::default()
         };
         let classify_pool = rayon::ThreadPoolBuilder::new()
