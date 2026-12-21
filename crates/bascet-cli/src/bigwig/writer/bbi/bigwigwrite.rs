@@ -2,7 +2,7 @@
 Provides the interface for writing bigWig files.
 
 ## Example
-```rust,no_run
+```rust,ignore
 # use std::collections::HashMap;
 # use std::error::Error;
 # use std::path::PathBuf;

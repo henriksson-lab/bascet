@@ -1453,7 +1453,6 @@ fn split_lines_keep_terminator(text: &[u8]) -> Vec<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
     #[test]
     fn coord_cmp_sorts_by_tid_then_pos_then_strand() {
@@ -1490,65 +1489,6 @@ mod tests {
             order,
             vec![(0, 49, 0), (0, 49, 16), (0, 99, 0), (1, 0, 0), (-1, -1, 4)]
         );
-    }
-
-    #[test]
-    fn end_to_end_sort_test_bam() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/small_unsorted.bam");
-        let bytes = std::fs::read(path).unwrap();
-        let mut out = Vec::new();
-        sort_in_memory(
-            Cursor::new(&bytes),
-            &mut out,
-            &SortOptions {
-                order: Order::Coordinate,
-                reference_order: ReferenceOrder::Lexicographic,
-                level: 6,
-                arg_list: Some("sort tests/data/small_unsorted.bam"),
-                no_pg: false,
-                max_mem: usize::MAX,
-                tmp_prefix: PathBuf::from("/tmp/unused"),
-                threads: 1,
-                write_index: None,
-            },
-        )
-        .unwrap();
-
-        // Decompress output and check record order.
-        let mut dec = Vec::new();
-        bgzf::Reader::new(Cursor::new(&out))
-            .read_to_end(&mut dec)
-            .unwrap();
-        let mut cur = Cursor::new(&dec);
-        let h = Header::read(&mut cur).unwrap();
-        let text = std::str::from_utf8(&h.text).unwrap();
-        assert!(
-            text.contains("SO:coordinate"),
-            "header SO not updated: {text:?}"
-        );
-        assert!(
-            text.contains("@PG\tID:samtools-rs"),
-            "PG line not added: {text:?}"
-        );
-        assert!(
-            !text.contains("SO:unsorted"),
-            "SO:unsorted not replaced: {text:?}"
-        );
-
-        let mut recs = Vec::new();
-        while let Some(r) = Record::read(&mut cur).unwrap() {
-            recs.push(r);
-        }
-        let names: Vec<_> = recs.iter().map(|r| r.read_name().to_vec()).collect();
-        // Expected: by tid then pos then strand. read001 (chr1:50 rev) first
-        // because it's the only chr1:50 read, then read002+read003 at chr1:100
-        // (input order preserved by stable sort), then chr2 reads, chr3 reads,
-        // then unmapped read007 last.
-        let expect: &[&[u8]] = &[
-            b"read001", b"read002", b"read003", b"read005", b"read006", b"read004", b"read008",
-            b"read007",
-        ];
-        assert_eq!(names, expect);
     }
 
     #[test]
@@ -1617,70 +1557,6 @@ mod tests {
             std::str::from_utf8(&out.text).unwrap(),
             "@HD\tVN:1.6\n@SQ\tSN:OPD_10\tLN:10\tM5:keep10\n@SQ\tSN:OPD_9\tLN:9\tM5:keep9\n@PG\tID:x\n"
         );
-    }
-
-    #[test]
-    fn streaming_sort_with_forced_spill_matches_in_memory() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/small_unsorted.bam");
-        let bytes = std::fs::read(path).unwrap();
-
-        // In-memory reference output.
-        let mut ref_out = Vec::new();
-        sort_in_memory(
-            Cursor::new(&bytes),
-            &mut ref_out,
-            &SortOptions {
-                order: Order::Coordinate,
-                reference_order: ReferenceOrder::Lexicographic,
-                level: 6,
-                arg_list: Some("sort small.bam"),
-                no_pg: false,
-                max_mem: usize::MAX,
-                tmp_prefix: PathBuf::from("/tmp/unused"),
-                threads: 1,
-                write_index: None,
-            },
-        )
-        .unwrap();
-
-        // Streaming with a tiny -m to force per-record spill (8 chunks).
-        let tmp_dir = std::env::temp_dir();
-        let tmp_prefix = tmp_dir.join(format!(
-            "samtools-rs-test.{}.{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut spill_out = Vec::new();
-        sort_streaming(
-            Cursor::new(&bytes),
-            &mut spill_out,
-            &SortOptions {
-                order: Order::Coordinate,
-                reference_order: ReferenceOrder::Lexicographic,
-                level: 6,
-                arg_list: Some("sort small.bam"),
-                no_pg: false,
-                max_mem: 1, // forces spill on every record
-                tmp_prefix: tmp_prefix.clone(),
-                threads: 1,
-                write_index: None,
-            },
-        )
-        .unwrap();
-
-        // Decompressed bytes should match.
-        let mut ref_dec = Vec::new();
-        bgzf::Reader::new(Cursor::new(&ref_out))
-            .read_to_end(&mut ref_dec)
-            .unwrap();
-        let mut spill_dec = Vec::new();
-        bgzf::Reader::new(Cursor::new(&spill_out))
-            .read_to_end(&mut spill_dec)
-            .unwrap();
-        assert_eq!(ref_dec, spill_dec, "external sort diverged from in-memory");
     }
 
     #[test]

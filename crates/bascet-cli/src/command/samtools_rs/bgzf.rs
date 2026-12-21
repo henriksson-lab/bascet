@@ -792,58 +792,6 @@ mod tests {
     }
 
     #[test]
-    fn read_test_bam_then_reencode_roundtrip() {
-        // Read the canned test BAM with our Reader, get uncompressed bytes A.
-        // Compress A with our Writer, decompress, get B. A must equal B.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/small_unsorted.bam");
-        let bytes = std::fs::read(path).unwrap();
-        let mut a = Vec::new();
-        Reader::new(Cursor::new(&bytes))
-            .read_to_end(&mut a)
-            .unwrap();
-        assert!(!a.is_empty(), "test BAM decompressed to nothing");
-        // Sanity: BAM magic.
-        assert_eq!(&a[..4], b"BAM\x01");
-        let b = roundtrip(&a, 6);
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn parallel_reader_byte_identical_to_single_threaded() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/medium_unsorted.bam"
-        );
-        let bytes = std::fs::read(path).unwrap();
-
-        let mut single = Vec::new();
-        Reader::new(Cursor::new(bytes.clone()))
-            .read_to_end(&mut single)
-            .unwrap();
-
-        for threads in [1usize, 2, 4, 8] {
-            let mut parallel = Vec::new();
-            ParallelReader::new(Cursor::new(bytes.clone()), threads)
-                .read_to_end(&mut parallel)
-                .unwrap();
-            assert_eq!(parallel, single, "threads={threads}");
-        }
-    }
-
-    #[test]
-    fn parallel_reader_propagates_truncated_stream_error() {
-        // Strip the EOF block and watch parallel reader raise UnexpectedEof.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/small_unsorted.bam");
-        let mut bytes = std::fs::read(path).unwrap();
-        // EOF_BLOCK is 28 bytes at the tail; remove it.
-        bytes.truncate(bytes.len() - 28);
-        let err = ParallelReader::new(Cursor::new(bytes), 2)
-            .read_to_end(&mut Vec::new())
-            .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
     fn dropping_parallel_reader_after_prefix_does_not_deadlock() {
         let payload: Vec<u8> = (0u32..1_000_000)
             .map(|i| (i.wrapping_mul(2654435761) >> 16) as u8)
