@@ -46,4 +46,21 @@ pub trait Chemistry {
     fn bcindexu32_to_sort_key(&self, index32: &u32) -> u32 {
         *index32
     }
+
+    ///////////////////////////////
+    /// Read-length class of this chemistry. getraw sizes its read batches, work
+    /// batches and first-round sort chunks from it: the defaults are tuned for
+    /// short reads and can stall when kilobase reads pin the decode arenas.
+    fn read_profile(&self) -> ReadProfile {
+        ReadProfile::Short
+    }
+}
+
+/// Typical read length of a chemistry, as far as buffer sizing is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadProfile {
+    /// Illumina-style reads of up to a few hundred bases.
+    Short,
+    /// Nanopore or PacBio reads of kilobases, occasionally hundreds of kilobases.
+    Long,
 }

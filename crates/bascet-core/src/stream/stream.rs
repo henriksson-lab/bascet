@@ -17,8 +17,44 @@ pub(crate) enum StreamState {
     Spanning(ArenaSlice<u8>),
 }
 
+impl StreamState {
+    /// The parser needs more data than the current block. Returns the new spanning tail:
+    /// the block itself, or, if already spanning, the previous tail extended with the block.
+    /// The latter happens for records larger than a decoded block (e.g. long reads); the parser's
+    /// cursor indexes from the start of the tail, so it stays valid in the extended tail.
+    pub(crate) fn extend_spanning(
+        &self,
+        decoded: &ArenaSlice<u8>,
+        spanning_allocator: &std::sync::OnceLock<Arc<ArenaPool<u8>>>,
+    ) -> ArenaSlice<u8> {
+        match self {
+            StreamState::Aligned => ArenaSlice::clone(decoded),
+            StreamState::Spanning(tail) => {
+                let (t, h) = (tail.as_slice(), decoded.as_slice());
+                // Not the decode pool: the decoder thread can fill that with blocks
+                // queued ahead of the parser, and the parser, waiting here for a large
+                // contiguous buffer, would never drain them.
+                let allocator = spanning_allocator.get_or_init(|| {
+                    Arc::new(ArenaPool::new(SIZEOF_SPANNING_BUFFER, SIZEOF_SPANNING_ARENA))
+                });
+                let mut merged = allocator.alloc(t.len() + h.len());
+                let m = merged.as_mut_slice();
+                m[..t.len()].copy_from_slice(t);
+                m[t.len()..].copy_from_slice(h);
+                merged
+            }
+        }
+    }
+}
+
+/// Separate pool for records spanning more than two decoded blocks (long reads).
+/// Anonymous memory, committed only when touched; a record may be up to one arena.
+const SIZEOF_SPANNING_BUFFER: ByteSize = ByteSize::mib(256);
+const SIZEOF_SPANNING_ARENA: ByteSize = ByteSize::mib(32);
+
 pub struct Stream<P, D, C, M> {
     pub(crate) inner_decoder_allocator: Arc<ArenaPool<u8>>,
+    pub(crate) inner_spanning_allocator: std::sync::OnceLock<Arc<ArenaPool<u8>>>,
     pub(crate) inner_decoder_buffer_rx: rtrb::Consumer<ArenaSlice<u8>>,
     pub(crate) inner_decoder_thread: ManuallyDrop<JoinHandle<D>>,
     pub(crate) inner_decoder_flag_stop: Arc<AtomicBool>,
@@ -62,6 +98,7 @@ where
         );
         Self {
             inner_decoder_allocator: Arc::clone(&arc_decoder_arena_pool),
+            inner_spanning_allocator: std::sync::OnceLock::new(),
             inner_decoder_buffer_rx: rx,
             inner_decoder_thread: ManuallyDrop::new(handle),
             inner_decoder_flag_stop: arc_decoder_stop_flag,

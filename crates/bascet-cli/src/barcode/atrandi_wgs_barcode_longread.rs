@@ -200,6 +200,10 @@ impl crate::barcode::Chemistry for DebarcodeAtrandiWGSChemistryLongread {
         return result;
     }
 
+    fn read_profile(&self) -> crate::barcode::ReadProfile {
+        crate::barcode::ReadProfile::Long
+    }
+
     fn bcindexu32_to_sort_key(&self, index32: &u32) -> u32 {
         let bytes = index32.as_bytes();
         ((self.barcode_sort_ranks[0][bytes[3] as usize] as u32) << 24)

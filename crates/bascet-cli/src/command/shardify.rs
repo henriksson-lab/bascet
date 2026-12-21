@@ -591,19 +591,38 @@ impl ShardifyCMD {
                             coordinator_vec_take.clear();
                             coordinator_vec_take.push(sweep_idx);
                         }
-                        Some(mc) if sweep_id == mc => {
-                            coordinator_vec_take.push(sweep_idx);
-                        }
+                        // Equal cell in a later input: leave it for a later sweep. A
+                        // record larger than one block (long reads) continues in the
+                        // next blocks of its own input, so blocks of one cell from
+                        // different inputs must not be interleaved.
                         _ => {}
                     }
                 }
 
-                for &sweep_idx in &coordinator_vec_take {
-                    match vec_coordinator_rx[sweep_idx].try_recv() {
+                if let Some(&sweep_idx) = coordinator_vec_take.first() {
+                    let sweep_rx = &mut vec_coordinator_rx[sweep_idx];
+                    match sweep_rx.try_recv() {
                         Ok(block) => coordinator_vec_send.push(block),
                         Err(e) => {
                             error!(stream = sweep_idx, error = ?e, "try_recv failed!");
                             panic!("try_recv failed");
+                        }
+                    }
+                    // Drain the following blocks of the same cell from this input.
+                    while coordinator_vec_send.len() < 32 {
+                        let same_cell = match sweep_rx.peek() {
+                            Ok(next) => {
+                                next.as_bytes::<Id>()
+                                    == coordinator_vec_send[0].as_bytes::<Id>()
+                            }
+                            Err(_) => false,
+                        };
+                        if !same_cell {
+                            break;
+                        }
+                        match sweep_rx.try_recv() {
+                            Ok(block) => coordinator_vec_send.push(block),
+                            Err(_) => break,
                         }
                     }
                 }

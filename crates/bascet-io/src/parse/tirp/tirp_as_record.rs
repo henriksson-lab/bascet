@@ -102,7 +102,7 @@ impl Parse<ArenaSlice<u8>> for crate::Tirp {
         let pos_newline_head = memchr::memchr(b'\n', slice_head);
         let head_len = match pos_newline_head {
             Some(pos) => pos,
-            None => return malformed_error(tail_remaining, slice_head, 0),
+            None => return ParseResult::Partial, //record spans more than two blocks
         };
         let mut iter_tail = memchr::memchr_iter(b'\t', tail_remaining);
         let mut iter_head = memchr::memchr_iter(b'\t', slice_head);

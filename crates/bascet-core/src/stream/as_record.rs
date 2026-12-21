@@ -65,7 +65,9 @@ where
                     // Parser exhausted data
                     // SAFETY: unwrap is safe because if a partial is returned a decoded block MUST exist
                     //         because a block must have been peeked at before.
-                    self.inner_state = StreamState::Spanning(ArenaSlice::clone(&decoded));
+                    self.inner_state = StreamState::Spanning(
+                        state.extend_spanning(&decoded, &self.inner_spanning_allocator),
+                    );
                     unsafe {
                         self.inner_decoder_buffer_rx.pop().unwrap_unchecked();
                     }
@@ -167,7 +169,9 @@ where
             let parsed = match result {
                 ParseResult::Full(parsed) => parsed,
                 ParseResult::Partial => {
-                    self.inner_state = StreamState::Spanning(ArenaSlice::clone(&decoded));
+                    self.inner_state = StreamState::Spanning(
+                        state.extend_spanning(&decoded, &self.inner_spanning_allocator),
+                    );
                     unsafe {
                         self.inner_decoder_buffer_rx.pop().unwrap_unchecked();
                     }

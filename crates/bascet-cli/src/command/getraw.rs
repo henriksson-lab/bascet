@@ -108,7 +108,10 @@ use smallvec::{SmallVec, ToSmallVec};
 
 use crate::barcode::atrandi_wgs_barcode_illumina::DebarcodeAtrandiWGSChemistryIllumina;
 use crate::barcode::atrandi_wgs_barcode_longread::DebarcodeAtrandiWGSChemistryLongread;
-use crate::barcode::{Chemistry, ParseBioChemistry3, PetriseqChemistry, TenxRNAChemistry};
+use crate::barcode::{
+    Chemistry, Li2026Chemistry, ParseBioChemistry3, PetriseqChemistry, ReadProfile,
+    TenxRNAChemistry,
+};
 use crate::command::shardify::ShardifyCMD;
 use crate::utils::{atomic_temp_path, publish_atomic_output, rename_or_copy_across_filesystems};
 use crate::{bbgz_compression_parser, bounded_parser};
@@ -277,6 +280,16 @@ pub enum GetRawChemistryCMD {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=1))]
         max_barcode_mismatches: u8,
     },
+    /// CAP-seq long read single-microbe genomics (Li et al. 2026 Nat Methods) -- nanopore, single read
+    #[command(name = "li2026")]
+    Li2026 {
+        /// Maximum edit distance of a barcode block, aligned with 3 bp of flanking adapter on each side.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(0..=4))]
+        max_block_dist: u8,
+        /// Required distance gap between the best and second best barcode; lower calls are discarded as ambiguous.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4))]
+        min_block_margin: u8,
+    },
     /// 10x chemistry, uses combinatorial 16bp barcodes for debarcoding.
     Tenx {},
 }
@@ -289,6 +302,7 @@ pub enum GetRawChemistry {
     ParseBio(ParseBioChemistry3),
     Tenx(TenxRNAChemistry),
     Petriseq(PetriseqChemistry),
+    Li2026(Li2026Chemistry),
 }
 
 #[derive(Budget, Debug)]
@@ -831,14 +845,34 @@ fn budget_fastq_record_batch(
     batch
 }
 
-fn read_pair_batch_capacity(budget: &GetrawBudget) -> usize {
+// Long reads: a 50,000-record batch of kilobase reads pins hundreds of MB of
+// decode arenas. Keep batches small so the reader never waits on arenas held by
+// its own unsent batch, and so a few thousand long reads still spread over all
+// debarcode threads.
+fn read_pair_batch_capacity(budget: &GetrawBudget, profile: ReadProfile) -> usize {
     let _ = budget;
-    50_000
+    match profile {
+        ReadProfile::Short => 50_000,
+        ReadProfile::Long => 2_000,
+    }
 }
 
-fn debarcode_work_batch_capacity(budget: &GetrawBudget) -> usize {
+fn debarcode_work_batch_capacity(budget: &GetrawBudget, profile: ReadProfile) -> usize {
     let _ = budget;
-    50_000
+    match profile {
+        ReadProfile::Short => 50_000,
+        ReadProfile::Long => 256,
+    }
+}
+
+/// Decode-arena pool of each input reader.
+fn sizeof_reader_arena_pool(budget: &GetrawBudget) -> ByteSize {
+    ByteSize(budget.mem::<MStreamBuffer>().as_u64() / 2)
+}
+
+/// A reader batch is sent once its records pin this many bytes, whatever its count.
+fn read_batch_max_bytes(budget: &GetrawBudget) -> usize {
+    (sizeof_reader_arena_pool(budget).as_u64() / 8) as usize
 }
 
 fn default_working_stream_buffer(total_mem: u64) -> ByteSize {
@@ -853,28 +887,50 @@ fn default_working_compress_buffer(total_mem: u64) -> ByteSize {
     ByteSize((total_mem as f64 * 0.10) as u64)
 }
 
-fn first_round_sort_chunk_size(budget: &GetrawBudget) -> ByteSize {
+fn first_round_sort_chunk_size(budget: &GetrawBudget, profile: ReadProfile) -> ByteSize {
     let stream_limited = budget.mem::<MStreamBuffer>().as_u64() / 5;
     ByteSize(
-        first_round_sort_chunk_max_size(budget)
+        first_round_sort_chunk_max_size(budget, profile)
             .min(stream_limited)
             .clamp(
-                first_round_sort_chunk_min_size(budget),
+                first_round_sort_chunk_min_size(budget, profile),
                 ByteSize::gib(8).as_u64(),
             ),
     )
 }
 
-fn first_round_sort_chunk_min_size(budget: &GetrawBudget) -> u64 {
-    (budget.mem::<MStreamBuffer>().as_u64() / 8).max(ByteSize::mib(256).as_u64())
+// Long reads: kept records pin whole decode arenas until their sort chunk is
+// written, and with long reads nearly every arena holds some kept record. The
+// pinned memory is then a multiple of the chunk payload, so the short-read minimum
+// of 256 MiB can exceed the reader's whole arena pool at small -m, and the
+// collector only flushes on its 4 s idle timeout. Cap long-read chunks at a
+// quarter of the pool instead.
+fn first_round_sort_chunk_min_size(budget: &GetrawBudget, profile: ReadProfile) -> u64 {
+    match profile {
+        ReadProfile::Short => {
+            (budget.mem::<MStreamBuffer>().as_u64() / 8).max(ByteSize::mib(256).as_u64())
+        }
+        ReadProfile::Long => (sizeof_reader_arena_pool(budget).as_u64() / 16)
+            .max(ByteSize::mib(8).as_u64())
+            .min(long_read_sort_chunk_cap(budget)),
+    }
 }
 
-fn first_round_sort_chunk_max_size(budget: &GetrawBudget) -> u64 {
+fn long_read_sort_chunk_cap(budget: &GetrawBudget) -> u64 {
+    (sizeof_reader_arena_pool(budget).as_u64() / 4).max(ByteSize::mib(8).as_u64())
+}
+
+fn first_round_sort_chunk_max_size(budget: &GetrawBudget, profile: ReadProfile) -> u64 {
     let rayon_threads = budget.threads.get().max(1);
     let target_resident_chunks = (rayon_threads / 10).clamp(2, 4);
-    (budget.mem::<MSortBuffer>().as_u64() / target_resident_chunks)
-        .min(budget.mem::<MStreamBuffer>().as_u64() / 3)
-        .max(first_round_sort_chunk_min_size(budget))
+    let max = (budget.mem::<MSortBuffer>().as_u64() / target_resident_chunks)
+        .min(budget.mem::<MStreamBuffer>().as_u64() / 3);
+    match profile {
+        ReadProfile::Short => max.max(first_round_sort_chunk_min_size(budget, profile)),
+        ReadProfile::Long => max
+            .min(long_read_sort_chunk_cap(budget))
+            .max(first_round_sort_chunk_min_size(budget, profile)),
+    }
 }
 
 fn estimate_sort_chunk_charge(records: usize, payload_bytes: usize) -> usize {
@@ -1044,7 +1100,8 @@ impl GetRawCMD {
             .unwrap()
             .as_secs();
 
-        let timestamp_temp_files = timestamp_temp_files.to_string();
+        // Include the PID: jobs started in the same second and sharing a temp dir would otherwise clobber each other's files
+        let timestamp_temp_files = format!("{}_{}", timestamp_temp_files, std::process::id());
 
         let library = self.library.clone().unwrap_or(String::from(""));
 
@@ -1080,7 +1137,15 @@ impl GetRawCMD {
                 GetRawChemistryCMD::Petriseq {
                     max_barcode_mismatches,
                 } => GetRawChemistry::Petriseq(PetriseqChemistry::new(*max_barcode_mismatches)),
+                GetRawChemistryCMD::Li2026 {
+                    max_block_dist,
+                    min_block_margin,
+                } => {
+                    GetRawChemistry::Li2026(Li2026Chemistry::new(*max_block_dist, *min_block_margin)?)
+                }
             };
+            let read_profile = chemistry.read_profile();
+            info!(?read_profile, "Chemistry read profile");
 
             //Check if we have single-end or paired-end data
             let paths_r1 = self.paths_r1.clone();
@@ -1112,6 +1177,7 @@ impl GetRawCMD {
                 spawn_single_readers(
                     paths_r1,
                     &budget,
+                    read_profile,
                     self.sizeof_stream_arena,
                     Arc::clone(&read_memory_limiter),
                     Arc::clone(&rayon_pool),
@@ -1139,6 +1205,7 @@ impl GetRawCMD {
                 spawn_paired_readers(
                     vec_input,
                     &budget,
+                    read_profile,
                     self.sizeof_stream_arena,
                     Arc::clone(&read_memory_limiter),
                     Arc::clone(&rayon_pool),
@@ -1150,7 +1217,7 @@ impl GetRawCMD {
             let (rp_rx, rt_handle) =
                 spawn_debarcode_router(r1_rx, r2_rx, &budget, Arc::clone(&batch_stats));
             let first_round_sort_chunk_target = Arc::new(AtomicU64::new(
-                first_round_sort_chunk_size(&budget).as_u64(),
+                first_round_sort_chunk_size(&budget, read_profile).as_u64(),
             ));
             let (db_rx, db_handles, chemistry) = spawn_debarcode_workers(
                 rp_rx,
@@ -1161,6 +1228,7 @@ impl GetRawCMD {
                 Arc::clone(&batch_stats),
                 Arc::clone(&stage_timings),
                 Arc::clone(&first_round_sort_chunk_target),
+                read_profile,
             );
 
             let (ct_rx, ct_handle) = spawn_collector(
@@ -1171,6 +1239,7 @@ impl GetRawCMD {
                 Arc::clone(&batch_stats),
                 Arc::clone(&stage_timings),
                 Arc::clone(&first_round_sort_chunk_target),
+                read_profile,
             );
             let writer_chemistry = chemistry.clone();
             let (st_rx, st_handles) = spawn_sort_workers(
@@ -1621,6 +1690,7 @@ fn write_histogram_counts(
 fn spawn_paired_readers(
     vec_input: Vec<(InputPath, InputPath)>,
     budget: &GetrawBudget,
+    read_profile: ReadProfile,
     stream_arena: ByteSize,
     read_memory_limiter: Arc<ReadMemoryLimiter>,
     rayon_pool: Arc<rayon::ThreadPool>,
@@ -1633,7 +1703,7 @@ fn spawn_paired_readers(
     ),
     (JoinHandle<()>, JoinHandle<()>),
 ) {
-    let batch_capacity = read_pair_batch_capacity(budget);
+    let batch_capacity = read_pair_batch_capacity(budget, read_profile);
     let queue_capacity = record_queue_capacity(budget).div_ceil(batch_capacity);
     let (r1_tx, r1_rx) = crossbeam::channel::bounded(queue_capacity);
     let (r2_tx, r2_rx) = crossbeam::channel::bounded(queue_capacity);
@@ -1819,6 +1889,7 @@ fn spawn_paired_readers(
 fn spawn_single_readers(
     vec_input: Vec<InputPath>,
     budget: &GetrawBudget,
+    read_profile: ReadProfile,
     stream_arena: ByteSize,
     read_memory_limiter: Arc<ReadMemoryLimiter>,
     rayon_pool: Arc<rayon::ThreadPool>,
@@ -1831,7 +1902,7 @@ fn spawn_single_readers(
     ),
     (JoinHandle<()>, JoinHandle<()>),
 ) {
-    let batch_capacity = read_pair_batch_capacity(budget);
+    let batch_capacity = read_pair_batch_capacity(budget, read_profile);
     let queue_capacity = record_queue_capacity(budget).div_ceil(batch_capacity);
     let (r1_tx, r1_rx) = crossbeam::channel::bounded(queue_capacity);
     let (r2_tx, r2_rx) = crossbeam::channel::bounded(queue_capacity);
@@ -1839,6 +1910,7 @@ fn spawn_single_readers(
     let sizeof_stream_each_buffer = ByteSize(budget.mem::<MStreamBuffer>().as_u64() / 2);
     let r1_shared_alloc = Arc::new(ArenaPool::new(sizeof_stream_each_buffer, stream_arena));
     //let r2_shared_alloc = Arc::new(ArenaPool::new(sizeof_stream_each_buffer, stream_arena));
+    let batch_max_bytes = read_batch_max_bytes(budget);
 
     let input_r1 = Arc::clone(&arc_vec_input);
     let r1_rayon_pool = Arc::clone(&rayon_pool);
@@ -1871,6 +1943,7 @@ fn spawn_single_readers(
             let mut q1 = s1.query::<fastq::Record>();
             let mut r1_batch = Vec::with_capacity(batch_capacity);
             let mut r2_batch = Vec::with_capacity(batch_capacity);
+            let mut batch_bytes = 0usize;
             let mut stop_reading = false;
 
             while let Ok(Some(record)) = q1.next() {
@@ -1878,14 +1951,17 @@ fn spawn_single_readers(
                     stop_reading = true;
                     break;
                 }
-                let permit = r1_read_memory_limiter.acquire(estimate_fastq_record_bytes(&record));
+                let record_bytes = estimate_fastq_record_bytes(&record);
+                batch_bytes += record_bytes;
+                let permit = r1_read_memory_limiter.acquire(record_bytes);
                 r1_batch.push(Budgeted::new(record, permit));
                 records_read += 1;
                 let dummy_record_r2 = bascet_io::parse::fastq::Record::empty();
                 let dummy_permit = r1_read_memory_limiter.acquire(0);
                 r2_batch.push(Budgeted::new(dummy_record_r2, dummy_permit));
 
-                if r1_batch.len() >= batch_capacity {
+                if r1_batch.len() >= batch_capacity || batch_bytes >= batch_max_bytes {
+                    batch_bytes = 0;
                     let send_r1 =
                         std::mem::replace(&mut r1_batch, Vec::with_capacity(batch_capacity));
                     let send_r2 =
@@ -2059,6 +2135,7 @@ fn spawn_debarcode_workers(
     batch_stats: Arc<GetRawBatchStats>,
     stage_timings: Arc<GetRawStageTimings>,
     first_round_sort_chunk_target: Arc<AtomicU64>,
+    read_profile: ReadProfile,
 ) -> (
     Receiver<BudgetedDebarcodedRecordBatch>,
     Vec<JoinHandle<()>>,
@@ -2066,7 +2143,7 @@ fn spawn_debarcode_workers(
 ) {
     let (ct_tx, ct_rx) = crossbeam::channel::bounded(chunk_queue_capacity(budget));
     let (result_tx, result_rx) = crossbeam::channel::bounded(chunk_queue_capacity(budget));
-    let work_batch_capacity = debarcode_work_batch_capacity(budget);
+    let work_batch_capacity = debarcode_work_batch_capacity(budget, read_profile);
 
     let atomic_total_counter = Arc::new(AtomicUsize::new(0));
     let atomic_success_counter = Arc::new(AtomicUsize::new(0));
@@ -2165,6 +2242,7 @@ fn spawn_debarcode_workers(
                                     q2: std::mem::transmute(rp.q2),
                                     umi: std::mem::transmute(rp.umi),
                                     arena_backing: smallvec::SmallVec::new(),
+                                    owned_backing: None,
                                 }
                             };
                             bascet_core::PushBacking::<fastq::Record, _>::push_backing(
@@ -2175,6 +2253,9 @@ fn spawn_debarcode_workers(
                                 &mut db_record,
                                 r2.value.take_backing(),
                             );
+                            if read_profile == ReadProfile::Long {
+                                db_record.detach_from_arenas();
+                            }
                             let permit = ReadMemoryPermit::merge(r1.permit, r2.permit);
                             debarcoded_batch.push((
                                 sort_key,
@@ -2240,11 +2321,12 @@ fn spawn_collector(
     batch_stats: Arc<GetRawBatchStats>,
     stage_timings: Arc<GetRawStageTimings>,
     first_round_sort_chunk_target: Arc<AtomicU64>,
+    read_profile: ReadProfile,
 ) -> (Receiver<SortChunk>, JoinHandle<()>) {
     let (ct_tx, ct_rx) = crossbeam::channel::bounded(chunk_queue_capacity(budget));
-    let mut sizeof_each_sort_alloc = first_round_sort_chunk_size(budget);
-    let min_sort_chunk_size = first_round_sort_chunk_min_size(budget);
-    let max_sort_chunk_size = first_round_sort_chunk_max_size(budget);
+    let mut sizeof_each_sort_alloc = first_round_sort_chunk_size(budget, read_profile);
+    let min_sort_chunk_size = first_round_sort_chunk_min_size(budget, read_profile);
+    let max_sort_chunk_size = first_round_sort_chunk_max_size(budget, read_profile);
     let mut countof_each_sort_alloc = 0;
     let (_, _, mut last_read_memory_wait_count) = read_memory_limiter.stats();
     first_round_sort_chunk_target.store(sizeof_each_sort_alloc.as_u64(), Ordering::Relaxed);
@@ -2928,4 +3010,88 @@ pub struct DebarcodedRecord {
     //         be VERY careful modifying this at all
     #[serde(skip)]
     arena_backing: smallvec::SmallVec<[ArenaView<u8>; 2]>,
+
+    // Heap copy of the slices above once the record is detached from its decode
+    // arenas (long-read chemistries). When set, every slice points into it.
+    #[serde(skip)]
+    owned_backing: Option<Box<[u8]>>,
+}
+
+impl DebarcodedRecord {
+    /// Copy the retained slices into one heap buffer and release the decode arenas.
+    ///
+    /// A decode arena is reused only when every record in it has been dropped. With
+    /// long reads, the few kept records of each arena then pin the whole reader
+    /// pool until their sort chunk is written, and the reader stalls. The copy
+    /// costs a memcpy of the trimmed read, which is small next to debarcoding it.
+    fn detach_from_arenas(&mut self) {
+        if self.arena_backing.is_empty() {
+            return;
+        }
+        let parts = [self.id, self.r1, self.r2, self.q1, self.q2, self.umi];
+        let mut buf = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+        for part in parts {
+            buf.extend_from_slice(part);
+        }
+        let owned: Box<[u8]> = buf.into_boxed_slice();
+        let mut offset = 0;
+        let mut rebind = |len: usize| -> &'static [u8] {
+            // SAFETY: the boxed buffer is owned by this record, is never mutated
+            //         and its heap address is stable when the Box moves.
+            let slice = unsafe { std::slice::from_raw_parts(owned.as_ptr().add(offset), len) };
+            offset += len;
+            slice
+        };
+        self.id = rebind(parts[0].len());
+        self.r1 = rebind(parts[1].len());
+        self.r2 = rebind(parts[2].len());
+        self.q1 = rebind(parts[3].len());
+        self.q2 = rebind(parts[4].len());
+        self.umi = rebind(parts[5].len());
+        self.owned_backing = Some(owned);
+        self.arena_backing.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detach_from_arenas_keeps_bytes_and_frees_the_arena() {
+        let pool = Arc::new(ArenaPool::<u8>::new(ByteSize::mib(2), ByteSize::mib(1)));
+        let mut a = pool.alloc(1 << 20);
+        a.as_mut_slice()[..8].copy_from_slice(b"ACGTIIII");
+        let b = pool.alloc(1 << 20); // both arenas now in use
+
+        let mut record = DebarcodedRecord::default();
+        // SAFETY: the record keeps a view of the arena while it borrows from it.
+        unsafe {
+            record.r1 = std::mem::transmute::<&[u8], &'static [u8]>(&a.as_slice()[..4]);
+            record.q1 = std::mem::transmute::<&[u8], &'static [u8]>(&a.as_slice()[4..8]);
+        }
+        record.arena_backing.push(a.clone_view());
+        drop(a);
+        drop(b);
+
+        record.detach_from_arenas();
+        assert_eq!(record.r1, b"ACGT");
+        assert_eq!(record.q1, b"IIII");
+        assert!(record.r2.is_empty() && record.umi.is_empty());
+        assert!(record.arena_backing.is_empty());
+
+        // Both arenas must be reusable while the record is still alive.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread_pool = Arc::clone(&pool);
+        std::thread::spawn(move || {
+            let _x = thread_pool.alloc(1 << 20);
+            let _y = thread_pool.alloc(1 << 20);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(20)).is_ok(),
+            "decode arenas stayed pinned after detaching the record"
+        );
+        assert_eq!(record.r1, b"ACGT");
+    }
 }

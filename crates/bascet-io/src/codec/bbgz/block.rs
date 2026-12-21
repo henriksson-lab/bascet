@@ -24,6 +24,18 @@ impl<'a> BBGZWriteBlock<'a> {
         }
     }
 
+    /// Raw payload bytes one block can hold under this header.
+    fn payload_capacity(&self) -> usize {
+        MAX_SIZEOF_RAW_BLOCKusize
+            .saturating_sub(
+                self.inner_header.size()
+                    + SIZEOF_MARKER_DEFLATE_ALIGN_BYTESusize
+                    + BBGZTrailer::SSIZE,
+            )
+            .min(self.inner_raw.len())
+            .max(1)
+    }
+
     pub fn reserve(&mut self, size: usize) {
         let hsize = self.inner_raw_bytes_written
             + self.inner_header.size()
@@ -47,15 +59,25 @@ impl<'a> BBGZWriteBlock<'a> {
 }
 
 impl<'a> std::io::Write for BBGZWriteBlock<'a> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let raw_buf = self.inner_raw.as_mut_slice();
-        unsafe {
-            let raw_buf_ptr = raw_buf.as_mut_ptr().add(self.inner_raw_bytes_written);
-            std::ptr::copy_nonoverlapping(buf.as_ptr(), raw_buf_ptr, buf.len());
+    /// Append to the current block. A record larger than one block (long reads)
+    /// continues in further blocks with the same header; it used to be copied
+    /// past the end of the raw buffer.
+    fn write(&mut self, mut buf: &[u8]) -> std::io::Result<usize> {
+        let total = buf.len();
+        while !buf.is_empty() {
+            let capacity = self.payload_capacity();
+            if self.inner_raw_bytes_written >= capacity {
+                self.flush()?;
+                continue;
+            }
+            let n = (capacity - self.inner_raw_bytes_written).min(buf.len());
+            let raw_buf = self.inner_raw.as_mut_slice();
+            raw_buf[self.inner_raw_bytes_written..self.inner_raw_bytes_written + n]
+                .copy_from_slice(&buf[..n]);
+            self.inner_raw_bytes_written += n;
+            buf = &buf[n..];
         }
-        self.inner_raw_bytes_written += buf.len();
-
-        Ok(buf.len())
+        Ok(total)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
